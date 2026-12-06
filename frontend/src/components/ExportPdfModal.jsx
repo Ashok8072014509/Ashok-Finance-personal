@@ -16,7 +16,7 @@ import {
   Sparkles,
   ArrowRight
 } from 'lucide-react';
-import { generateClientPDF, formatINR } from '../services/pdfGenerator';
+import { generateClientPDF, computePeriodStatement, formatINR } from '../services/pdfGenerator';
 
 const MONTH_NAMES = [
   'January', 'February', 'March', 'April', 'May', 'June',
@@ -85,67 +85,24 @@ export default function ExportPdfModal({
     }
   }, [periodType, selectedMonth, selectedYear, startDate, endDate]);
 
-  // Live Statement Preview Calculation
+  // Live Statement Preview Calculation (reuses shared monthly-reset calculator)
   const previewData = useMemo(() => {
-    const isCombined = selectedLine === 'all';
-    const linesSummary = bagStatus?.lines_summary || [];
-    const activeLineSummary = linesSummary.find((l) => l.line_id === selectedLine);
-
-    const baselineStartingBag = isCombined
-      ? Number(bagStatus?.starting_bag || 3000000)
-      : Number(activeLineSummary?.starting_bag || bagStatus?.line_starting_bags?.[selectedLine] || 1000000);
-
-    // Filter by branch
-    const lineEntries = isCombined
-      ? [...entries]
-      : entries.filter((e) => e.line_id === selectedLine);
-
-    // Sort chronologically
-    lineEntries.sort((a, b) => {
-      const d = (a.entry_date || '').localeCompare(b.entry_date || '');
-      if (d !== 0) return d;
-      return (a.created_at || a.id || '').localeCompare(b.created_at || b.id || '');
+    const stmt = computePeriodStatement({
+      bagStatus,
+      allEntries: entries,
+      activeLineId: selectedLine,
+      periodStartDate: computedRange.start,
+      periodEndDate: computedRange.end,
     });
 
-    // Compute running bag
-    let running = baselineStartingBag;
-    let periodOpening = baselineStartingBag;
-    const matchingEntries = [];
-    let periodIncome = 0;
-    let periodOutgoing = 0;
-
-    for (const e of lineEntries) {
-      const inc = Number(e.income) || 0;
-      const out = Number(e.outgoing) || 0;
-      const net = inc - out;
-      running += net;
-
-      let inRange = true;
-      if (computedRange.start && e.entry_date < computedRange.start) inRange = false;
-      if (computedRange.end && e.entry_date > computedRange.end) inRange = false;
-
-      if (inRange) {
-        matchingEntries.push({ ...e, inc, out, net, running_bag: running });
-        periodIncome += inc;
-        periodOutgoing += out;
-      } else if (computedRange.start && e.entry_date < computedRange.start) {
-        periodOpening = running;
-      }
-    }
-
-    const periodNet = periodIncome - periodOutgoing;
-    const finalRemaining = matchingEntries.length > 0 
-      ? matchingEntries[matchingEntries.length - 1].running_bag 
-      : periodOpening;
-
     return {
-      entriesCount: matchingEntries.length,
-      openingBag: periodOpening,
-      income: periodIncome,
-      outgoing: periodOutgoing,
-      net: periodNet,
-      remainingBag: finalRemaining,
-      baselineBag: baselineStartingBag,
+      entriesCount: stmt.periodEntries.length,
+      openingBag: stmt.openingBag,
+      income: stmt.periodIncome,
+      outgoing: stmt.periodOutgoing,
+      net: stmt.periodNet,
+      remainingBag: stmt.finalRemainingBag,
+      baselineBag: stmt.baselineStartingBag,
     };
   }, [entries, bagStatus, selectedLine, computedRange]);
 
@@ -424,11 +381,11 @@ export default function ExportPdfModal({
               </div>
             </div>
 
-            {/* Remaining Bag Highlight */}
+            {/* Starting & Ending Bag Highlight */}
             <div className="mt-3 pt-3 border-t border-white/10 flex items-center justify-between">
               <div>
                 <span className="text-[10px] text-slate-400 block uppercase font-bold">
-                  Period Opening Bag: {formatINR(previewData.openingBag)}
+                  Starting Bag: {formatINR(previewData.openingBag)}
                 </span>
                 <span className="text-xs text-white/90 font-medium">
                   Scope: <b>{activeLineObj.name}</b>
@@ -436,7 +393,7 @@ export default function ExportPdfModal({
               </div>
               <div className="text-right">
                 <span className="text-[10px] text-red-300 block uppercase font-bold tracking-wider">
-                  Final Remaining Bag
+                  Ending Bag Balance
                 </span>
                 <span className="text-xl sm:text-2xl font-black text-white tracking-tight">
                   {formatINR(previewData.remainingBag)}

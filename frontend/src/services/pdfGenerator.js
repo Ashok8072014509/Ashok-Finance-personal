@@ -22,9 +22,155 @@ export const formatINRRaw = (amount) => {
 };
 
 /**
+ * Shared period statement calculator for PDF export & live preview.
+ * Resets running bag balance back to the configured baseline starting bag
+ * on the 1st of every calendar month while preserving all historical data.
+ */
+export const computePeriodStatement = ({
+  bagStatus,
+  allEntries = [],
+  filteredEntries = null,
+  activeLineId = 'all',
+  periodStartDate = null,
+  periodEndDate = null,
+}) => {
+  const isCombined = !activeLineId || activeLineId === 'all';
+  const linesSummary = bagStatus?.lines_summary || [];
+  const activeLineSummary = linesSummary.find((l) => l.line_id === activeLineId);
+
+  const baselineStartingBag = isCombined
+    ? Number(bagStatus?.starting_bag || 5000000)
+    : Number(activeLineSummary?.starting_bag || bagStatus?.line_starting_bags?.[activeLineId] || 1000000);
+
+  const lineEntries = isCombined
+    ? [...(allEntries || [])]
+    : (allEntries || []).filter((e) => e.line_id === activeLineId);
+
+  // Sort chronologically (oldest first)
+  lineEntries.sort((a, b) => {
+    const da = String(a.entry_date || '').slice(0, 10);
+    const db = String(b.entry_date || '').slice(0, 10);
+    const dateCmp = da.localeCompare(db);
+    if (dateCmp !== 0) return dateCmp;
+    return (a.created_at || a.id || '').localeCompare(b.created_at || b.id || '');
+  });
+
+  // Compute running bag per month (resetting to baselineStartingBag on the 1st of each month)
+  let cumulativeBag = baselineStartingBag;
+  let activeMonth = null;
+  const computedAll = lineEntries.map((e) => {
+    const eDate = String(e.entry_date || '').slice(0, 10);
+    const eMonth = eDate.slice(0, 7);
+    if (activeMonth === null || (eMonth && eMonth !== activeMonth)) {
+      cumulativeBag = baselineStartingBag;
+      activeMonth = eMonth;
+    }
+    const inc = Number(e.income) || 0;
+    const out = Number(e.outgoing) || 0;
+    const net = inc - out;
+    cumulativeBag += net;
+    return {
+      ...e,
+      entry_date: eDate,
+      inc,
+      out,
+      net,
+      running_bag: cumulativeBag,
+    };
+  });
+
+  let periodEntries = [];
+  let openingBag = baselineStartingBag;
+
+  if (filteredEntries && !periodStartDate && !periodEndDate) {
+    const idsSet = new Set(filteredEntries.map((f) => f.id));
+    periodEntries = computedAll.filter((e) => idsSet.has(e.id));
+
+    if (periodEntries.length > 0) {
+      const firstIdx = computedAll.findIndex((e) => e.id === periodEntries[0].id);
+      if (
+        firstIdx > 0 &&
+        computedAll[firstIdx - 1].entry_date.slice(0, 7) === periodEntries[0].entry_date.slice(0, 7)
+      ) {
+        openingBag = computedAll[firstIdx - 1].running_bag;
+      }
+    }
+  } else {
+    const startMonth = periodStartDate ? periodStartDate.slice(0, 7) : null;
+    for (const e of computedAll) {
+      let inRange = true;
+      if (periodStartDate && e.entry_date < periodStartDate) inRange = false;
+      if (periodEndDate && e.entry_date > periodEndDate) inRange = false;
+
+      if (inRange) {
+        periodEntries.push(e);
+      } else if (periodStartDate && e.entry_date < periodStartDate) {
+        // Carry prior days' net only within the same calendar month as periodStartDate
+        if (startMonth && e.entry_date.slice(0, 7) === startMonth) {
+          openingBag = e.running_bag;
+        }
+      }
+    }
+  }
+
+  let periodIncome = 0;
+  let periodOutgoing = 0;
+  periodEntries.forEach((e) => {
+    periodIncome += e.inc;
+    periodOutgoing += e.out;
+  });
+  const periodNet = periodIncome - periodOutgoing;
+  const finalRemainingBag = periodEntries.length > 0
+    ? periodEntries[periodEntries.length - 1].running_bag
+    : openingBag;
+
+  // Per-line period summary (accurate for whichever month/period is selected)
+  const periodLinesSummary = isCombined
+    ? linesSummary.map((l) => {
+        const lStart = Number(l.starting_bag) || 1000000;
+        const lEntries = periodEntries.filter((e) => e.line_id === l.line_id);
+        let lIn = 0;
+        let lOut = 0;
+        let lRunning = lStart;
+        let lMonth = null;
+        lEntries.forEach((e) => {
+          const em = e.entry_date.slice(0, 7);
+          if (lMonth === null || (em && em !== lMonth)) {
+            lRunning = lStart;
+            lMonth = em;
+          }
+          lIn += e.inc;
+          lOut += e.out;
+          lRunning += e.net;
+        });
+        return {
+          ...l,
+          period_start_bag: lStart,
+          period_income: lIn,
+          period_outgoing: lOut,
+          period_net: lIn - lOut,
+          period_ending_bag: lEntries.length > 0 ? lRunning : lStart,
+        };
+      })
+    : [];
+
+  return {
+    isCombined,
+    baselineStartingBag,
+    openingBag,
+    periodEntries,
+    periodIncome,
+    periodOutgoing,
+    periodNet,
+    finalRemainingBag,
+    periodLinesSummary,
+  };
+};
+
+/**
  * Generate and download an executive PDF financial statement.
  * Supports filtering by custom dates, specific month, specific year, or all-time.
- * Computes Running Bag Balance on every single entry and displays Final Remaining Bag.
+ * Resets running bag on the 1st of every calendar month and prints both Starting Bag & Ending Bag.
  */
 export const generateClientPDF = ({
   bagStatus,
@@ -53,86 +199,24 @@ export const generateClientPDF = ({
     const pageWidth = doc.internal.pageSize.getWidth();
     const pageHeight = doc.internal.pageSize.getHeight();
 
-    // 1. Determine Starting Bag Baseline
-    const isCombined = !activeLineId || activeLineId === 'all';
-    const linesSummary = bagStatus?.lines_summary || [];
-    const activeLineSummary = linesSummary.find((l) => l.line_id === activeLineId);
-
-    const baselineStartingBag = isCombined
-      ? Number(bagStatus?.starting_bag || 3000000)
-      : Number(activeLineSummary?.starting_bag || bagStatus?.line_starting_bags?.[activeLineId] || 1000000);
-
-    // 2. Filter & Sort Relevant Entries Chronologically to Calculate Running Bag Balance
-    const lineEntries = isCombined
-      ? [...(allEntries || [])]
-      : (allEntries || []).filter((e) => e.line_id === activeLineId);
-
-    // Sort chronologically (oldest first)
-    lineEntries.sort((a, b) => {
-      const dateCmp = (a.entry_date || '').localeCompare(b.entry_date || '');
-      if (dateCmp !== 0) return dateCmp;
-      return (a.created_at || a.id || '').localeCompare(b.created_at || b.id || '');
+    const {
+      isCombined,
+      baselineStartingBag,
+      openingBag,
+      periodEntries,
+      periodIncome,
+      periodOutgoing,
+      periodNet,
+      finalRemainingBag,
+      periodLinesSummary,
+    } = computePeriodStatement({
+      bagStatus,
+      allEntries,
+      filteredEntries,
+      activeLineId,
+      periodStartDate,
+      periodEndDate,
     });
-
-    // Compute cumulative running bag for all entries of this scope
-    let cumulativeBag = baselineStartingBag;
-    const computedAll = lineEntries.map((e) => {
-      const inc = Number(e.income) || 0;
-      const out = Number(e.outgoing) || 0;
-      const net = inc - out;
-      cumulativeBag += net;
-      return {
-        ...e,
-        inc,
-        out,
-        net,
-        running_bag: cumulativeBag,
-      };
-    });
-
-    // 3. Determine Period Entries
-    let periodEntries = [];
-    let openingBag = baselineStartingBag;
-
-    if (filteredEntries && !periodStartDate && !periodEndDate) {
-      // If pre-filtered entries were provided directly
-      const idsSet = new Set(filteredEntries.map((f) => f.id));
-      periodEntries = computedAll.filter((e) => idsSet.has(e.id));
-      
-      // Opening bag is the running bag of the entry right before the first period entry
-      if (periodEntries.length > 0) {
-        const firstIdx = computedAll.findIndex((e) => e.id === periodEntries[0].id);
-        if (firstIdx > 0) {
-          openingBag = computedAll[firstIdx - 1].running_bag;
-        }
-      }
-    } else {
-      // Filter by period dates if provided
-      for (const e of computedAll) {
-        let inRange = true;
-        if (periodStartDate && e.entry_date < periodStartDate) inRange = false;
-        if (periodEndDate && e.entry_date > periodEndDate) inRange = false;
-
-        if (inRange) {
-          periodEntries.push(e);
-        } else if (periodStartDate && e.entry_date < periodStartDate) {
-          // Keep updating opening bag to the latest transaction before the period start
-          openingBag = e.running_bag;
-        }
-      }
-    }
-
-    // Period Totals
-    let periodIncome = 0;
-    let periodOutgoing = 0;
-    periodEntries.forEach((e) => {
-      periodIncome += e.inc;
-      periodOutgoing += e.out;
-    });
-    const periodNet = periodIncome - periodOutgoing;
-    const finalRemainingBag = periodEntries.length > 0
-      ? periodEntries[periodEntries.length - 1].running_bag
-      : openingBag;
 
     // 4. Draw Header Banner
     doc.setFillColor(220, 38, 38);
@@ -185,7 +269,7 @@ export const generateClientPDF = ({
       ],
       body: [
         [
-          'Period Opening Bag Baseline',
+          'Starting Bag (Period Open)',
           formatINRRaw(openingBag),
           'Period Total Income (+)',
           formatINRRaw(periodIncome),
@@ -197,9 +281,9 @@ export const generateClientPDF = ({
           formatINRRaw(periodNet),
         ],
         [
-          'Baseline Starting Bag (Initial)',
+          'Monthly Baseline Bag',
           formatINRRaw(baselineStartingBag),
-          'FINAL REMAINING BAG CAPITAL',
+          'ENDING BAG (PERIOD CLOSE)',
           formatINRRaw(finalRemainingBag),
         ],
       ],
@@ -235,14 +319,14 @@ export const generateClientPDF = ({
     });
 
     // 6. Branch Lines Comparison Table (Table 2 - if combined)
-    if (isCombined && linesSummary.length > 0) {
-      const linesBody = linesSummary.map((l) => [
+    if (isCombined && periodLinesSummary.length > 0) {
+      const linesBody = periodLinesSummary.map((l) => [
         l.line_name || l.line_id,
-        formatINRRaw(l.starting_bag || 1000000),
-        formatINRRaw(l.month_income || 0),
-        formatINRRaw(l.month_outgoing || 0),
-        formatINRRaw(l.month_net || 0),
-        formatINRRaw(l.current_bag || 1000000),
+        formatINRRaw(l.period_start_bag || 1000000),
+        formatINRRaw(l.period_income || 0),
+        formatINRRaw(l.period_outgoing || 0),
+        formatINRRaw(l.period_net || 0),
+        formatINRRaw(l.period_ending_bag || 1000000),
       ]);
 
       autoTable(doc, {
@@ -252,10 +336,10 @@ export const generateClientPDF = ({
           [
             '2. FINANCE LINES COMPARISON',
             'START BAG',
-            'MONTH IN (+)',
-            'MONTH OUT (-)',
-            'MONTH NET',
-            'CURRENT BAG',
+            'PERIOD IN (+)',
+            'PERIOD OUT (-)',
+            'PERIOD NET',
+            'ENDING BAG',
           ],
         ],
         body: linesBody,
@@ -304,7 +388,7 @@ export const generateClientPDF = ({
       formatINRRaw(periodOutgoing),
       `${periodNet >= 0 ? '+' : ''}${formatINRRaw(periodNet)}`,
       formatINRRaw(finalRemainingBag),
-      'FINAL BAG',
+      'ENDING BAG',
     ];
 
     autoTable(doc, {
@@ -361,7 +445,7 @@ export const generateClientPDF = ({
         margin: { left: 36, right: 36 },
         body: [
           [
-            'PERIOD OPENING BAG',
+            'STARTING BAG (PERIOD OPEN)',
             formatINRRaw(openingBag),
             'TOTAL PERIOD INCOME',
             formatINRRaw(periodIncome),
@@ -373,7 +457,7 @@ export const generateClientPDF = ({
             `${periodNet >= 0 ? '+' : ''}${formatINRRaw(periodNet)}`,
           ],
           [
-            'TOTAL REMAINING BAG AMOUNT',
+            'ENDING BAG (PERIOD CLOSE)',
             formatINRRaw(finalRemainingBag),
             'AUDIT STATUS',
             'RECONCILED & BALANCED',

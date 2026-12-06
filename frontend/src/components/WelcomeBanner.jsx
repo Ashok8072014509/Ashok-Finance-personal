@@ -296,7 +296,7 @@ export default function WelcomeBanner({
               <span className="font-semibold text-slate-700">{formatINR(startingBag)}</span>
             </div>
             <div className="flex items-center justify-between text-[11px]">
-              <span className="text-slate-500">All-Time Bag Growth:</span>
+              <span className="text-slate-500">Monthly Bag Growth:</span>
               <span className={`font-bold inline-flex items-center ${netBagGrowth >= 0 ? 'text-emerald-600' : 'text-red-600'}`}>
                 {netBagGrowth >= 0 ? '+' : ''}{formatINR(netBagGrowth)} ({growthPercent}%)
               </span>
@@ -348,7 +348,11 @@ export default function WelcomeBanner({
             <div className="pt-1 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-400">
               <span className="flex items-center space-x-1 text-emerald-700 font-semibold">
                 <CheckCircle2 className="w-3 h-3" />
-                <span>Carried to Today's Bag</span>
+                <span>
+                  {lastEntryDate && !lastEntryDate.startsWith(todayStr.slice(0, 7))
+                    ? 'Previous Month (Bag Reset on 1st)'
+                    : "Carried to Today's Bag"}
+                </span>
               </span>
             </div>
           </div>

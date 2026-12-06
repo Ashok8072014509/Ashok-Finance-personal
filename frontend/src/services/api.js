@@ -403,8 +403,8 @@ export const calculateBagStatus = (startingBagsInput, entries = []) => {
   let yesterdayOutgoing = 0;
   let monthIncome = 0;
   let monthOutgoing = 0;
-  let priorToTodayNet = 0;
-  const linePriorToTodayNet = { morning: 0, evening_1: 0, evening_2: 0, friday: 0, saturday: 0 };
+  let monthPriorToTodayNet = 0;
+  const lineMonthPriorToTodayNet = { morning: 0, evening_1: 0, evening_2: 0, friday: 0, saturday: 0 };
 
   const todayStr = getLocalDateStr();
   const yesterdayStr = getYesterdayDateStr();
@@ -423,11 +423,11 @@ export const calculateBagStatus = (startingBagsInput, entries = []) => {
     const eDate = normalizeDateStr(e.entry_date);
     const isToday = (eDate === todayStr);
     const isYesterday = (eDate === yesterdayStr);
-    const isMonth = (eDate && eDate.startsWith(monthPrefix));
-    const isPriorToToday = (eDate && eDate < todayStr);
+    const isMonth = Boolean(eDate && eDate.startsWith(monthPrefix));
+    const isMonthPriorToToday = isMonth && (eDate < todayStr);
 
-    if (isPriorToToday) {
-      priorToTodayNet += net;
+    if (isMonthPriorToToday) {
+      monthPriorToTodayNet += net;
     }
 
     if (isToday) {
@@ -458,8 +458,8 @@ export const calculateBagStatus = (startingBagsInput, entries = []) => {
       linesSummary[lid].net_amount += net;
       linesSummary[lid].entries_count += 1;
 
-      if (isPriorToToday) {
-        linePriorToTodayNet[lid] += net;
+      if (isMonthPriorToToday) {
+        lineMonthPriorToTodayNet[lid] += net;
       }
       if (isToday) {
         linesSummary[lid].today_income += inc;
@@ -491,14 +491,15 @@ export const calculateBagStatus = (startingBagsInput, entries = []) => {
   const lastActiveOutgoing = lastActiveDate ? (overallDatesMap[lastActiveDate]?.outgoing || 0) : 0;
   const lastActiveNet = lastActiveIncome - lastActiveOutgoing;
 
+  // Bag capital resets to starting_bag on the 1st day of every calendar month
   const totalStartingBag = Object.values(lineStartingBags).reduce((a, b) => a + Number(b), 0);
-  const totalOpeningBag = totalStartingBag + priorToTodayNet;
+  const totalOpeningBag = totalStartingBag + monthPriorToTodayNet;
 
   // Calculate line-specific current bags, opening bags, last days, and growth
   Object.keys(linesSummary).forEach((lid) => {
     const item = linesSummary[lid];
-    item.opening_bag = item.starting_bag + (linePriorToTodayNet[lid] || 0);
-    item.current_bag = item.starting_bag + item.net_amount;
+    item.opening_bag = item.starting_bag + (lineMonthPriorToTodayNet[lid] || 0);
+    item.current_bag = item.starting_bag + item.month_net;
     item.growth_amount = item.current_bag - item.starting_bag;
     item.growth_percent = item.starting_bag > 0 ? Number(((item.growth_amount / item.starting_bag) * 100).toFixed(2)) : 0;
 
@@ -511,10 +512,10 @@ export const calculateBagStatus = (startingBagsInput, entries = []) => {
   });
 
   const totalNet = totalIncome - totalOutgoing;
-  const totalCurrentBag = totalStartingBag + totalNet;
   const todayNet = todayIncome - todayOutgoing;
   const yesterdayNet = yesterdayIncome - yesterdayOutgoing;
   const monthNet = monthIncome - monthOutgoing;
+  const totalCurrentBag = totalStartingBag + monthNet;
   const growthAmount = totalCurrentBag - totalStartingBag;
   const growthPercent = totalStartingBag > 0 ? Number(((growthAmount / totalStartingBag) * 100).toFixed(2)) : 0;
 

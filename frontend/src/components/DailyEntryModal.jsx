@@ -153,7 +153,11 @@ export default function DailyEntryModal({
             <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1 border-t border-slate-200/60">
               <span className="flex items-center space-x-1">
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                <span>Carried from: <b className="text-slate-800">{formatRecordDate(activeLineSummary?.last_entry_date)}</b></span>
+                {activeLineSummary?.last_entry_date && !activeLineSummary.last_entry_date.startsWith(getLocalDateStr().slice(0, 7)) ? (
+                  <span>New month cycle: <b className="text-slate-800">Reset on 1st</b></span>
+                ) : (
+                  <span>Carried from: <b className="text-slate-800">{formatRecordDate(activeLineSummary?.last_entry_date)}</b></span>
+                )}
               </span>
               {activeLineSummary?.last_entry_date && (
                 <span>Prior Net: <b className={activeLineSummary.last_entry_net >= 0 ? 'text-emerald-700' : 'text-red-700'}>

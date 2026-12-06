@@ -162,30 +162,67 @@ def generate_financial_pdf(
             month_outgoing = float(match.get("month_outgoing", 0.0))
             month_net = float(match.get("month_net", 0.0))
 
+    # 1b. Compute period totals & monthly-reset running bag balance
+    sorted_entries = sorted(
+        entries or [],
+        key=lambda x: (str(x.get("entry_date", "")), str(x.get("id", "")))
+    )
+
+    period_inc = 0.0
+    period_out = 0.0
+    running_calc_bag = starting_bag
+    active_month = None
+    computed_entries = []
+
+    for e in sorted_entries:
+        e_date_str = str(e.get("entry_date", ""))
+        e_month = e_date_str[:7]
+        if active_month is None or (e_month and e_month != active_month):
+            # Reset bag baseline at the start of every calendar month
+            running_calc_bag = starting_bag
+            active_month = e_month
+
+        inc = float(e.get("income", 0.0))
+        out = float(e.get("outgoing", 0.0))
+        net = inc - out
+        period_inc += inc
+        period_out += out
+        running_calc_bag += net
+        computed_entries.append({
+            **e,
+            "_inc": inc,
+            "_out": out,
+            "_net": net,
+            "_running_bag": running_calc_bag,
+        })
+
+    period_net = period_inc - period_out
+    period_ending_bag = running_calc_bag if computed_entries else starting_bag
+
     summary_data = [
         [
-            Paragraph("<b>INITIAL BAG AMOUNT</b>", table_cell_bold),
+            Paragraph("<b>MONTH / PERIOD STARTING BAG</b>", table_cell_bold),
             Paragraph(format_inr(starting_bag), table_cell_right_bold),
-            Paragraph("<b>TOTAL INCOME (ALL-TIME)</b>", table_cell_bold),
-            Paragraph(format_inr(tot_income), table_cell_right_bold)
+            Paragraph("<b>PERIOD INCOME (+)</b>", table_cell_bold),
+            Paragraph(f"<font color='#16A34A'><b>+{format_inr(period_inc)}</b></font>", table_cell_right_bold)
         ],
         [
-            Paragraph("<b>TOTAL OUTGOING (ALL-TIME)</b>", table_cell_bold),
-            Paragraph(format_inr(tot_outgoing), table_cell_right_bold),
-            Paragraph("<b>NET CASHFLOW (ALL-TIME)</b>", table_cell_bold),
-            Paragraph(format_inr(tot_net), table_cell_right_bold)
+            Paragraph("<b>PERIOD OUTGOING (-)</b>", table_cell_bold),
+            Paragraph(f"<font color='#DC2626'><b>-{format_inr(period_out)}</b></font>", table_cell_right_bold),
+            Paragraph("<b>PERIOD NET CASHFLOW</b>", table_cell_bold),
+            Paragraph(f"<b>{format_inr(period_net)}</b>", table_cell_right_bold)
+        ],
+        [
+            Paragraph("<b>ALL-TIME NET CASHFLOW</b>", table_cell_bold),
+            Paragraph(format_inr(tot_net), table_cell_right_bold),
+            Paragraph("<font color='#DC2626'><b>ENDING BAG BALANCE</b></font>", table_cell_bold),
+            Paragraph(f"<font color='#DC2626'><b>{format_inr(period_ending_bag)}</b></font>", table_cell_right_bold)
         ],
         [
             Paragraph("<b>THIS MONTH INCOME (MTD)</b>", table_cell_bold),
-            Paragraph(f"<font color='#16A34A'><b>+{format_inr(month_income)}</b></font>", table_cell_right_bold),
-            Paragraph("<b>THIS MONTH OUTGOING (MTD)</b>", table_cell_bold),
-            Paragraph(f"<font color='#DC2626'><b>-{format_inr(month_outgoing)}</b></font>", table_cell_right_bold)
-        ],
-        [
-            Paragraph("<b>THIS MONTH NET FLOW</b>", table_cell_bold),
-            Paragraph(f"<b>{format_inr(month_net)}</b>", table_cell_right_bold),
-            Paragraph("<font color='#DC2626'><b>CURRENT BAG BALANCE</b></font>", table_cell_bold),
-            Paragraph(f"<font color='#DC2626'><b>{format_inr(current_bag)}</b></font>", table_cell_right_bold)
+            Paragraph(format_inr(month_income), table_cell_right_bold),
+            Paragraph("<b>CURRENT MONTH BAG</b>", table_cell_bold),
+            Paragraph(f"<b>{format_inr(current_bag)}</b>", table_cell_right_bold)
         ]
     ]
 
@@ -202,7 +239,7 @@ def generate_financial_pdf(
     story.append(t_summary)
     story.append(Spacer(1, 14))
 
-    # 3. Line-by-Line Breakdown Table
+    # 3. Line-by-Line Breakdown Table (Period-Accurate with Monthly Bag Reset)
     story.append(Paragraph("2. BRANCH LINES COMPARATIVE BREAKDOWN", section_heading))
     
     line_table_data = [
@@ -212,18 +249,34 @@ def generate_financial_pdf(
             Paragraph("<b>Income (+)</b>", table_cell_right_bold),
             Paragraph("<b>Outgoing (-)</b>", table_cell_right_bold),
             Paragraph("<b>Net Flow</b>", table_cell_right_bold),
-            Paragraph("<b>Current Bag</b>", table_cell_right_bold),
+            Paragraph("<b>Ending Bag</b>", table_cell_right_bold),
         ]
     ]
 
     for ls in lines_summary:
+        lid = ls.get("line_id")
+        line_start = float(ls.get("starting_bag", 1000000.0))
+        line_entries = [ce for ce in computed_entries if ce.get("line_id") == lid]
+        l_inc = sum(ce["_inc"] for ce in line_entries)
+        l_out = sum(ce["_out"] for ce in line_entries)
+        l_net = l_inc - l_out
+        # Ending bag reflects the latest month in the period (reset on 1st of each month)
+        l_running = line_start
+        l_month = None
+        for ce in line_entries:
+            cm = str(ce.get("entry_date", ""))[:7]
+            if l_month is None or (cm and cm != l_month):
+                l_running = line_start
+                l_month = cm
+            l_running += ce["_net"]
+
         line_table_data.append([
             Paragraph(ls.get("line_name", ""), table_cell),
-            Paragraph(format_inr(ls.get("starting_bag", 1000000.0)), table_cell_right),
-            Paragraph(format_inr(ls.get("total_income", 0.0)), table_cell_right),
-            Paragraph(format_inr(ls.get("total_outgoing", 0.0)), table_cell_right),
-            Paragraph(format_inr(ls.get("net_amount", 0.0)), table_cell_right_bold),
-            Paragraph(f"<b>{format_inr(ls.get('current_bag', 1000000.0))}</b>", table_cell_right_bold),
+            Paragraph(format_inr(line_start), table_cell_right),
+            Paragraph(format_inr(l_inc), table_cell_right),
+            Paragraph(format_inr(l_out), table_cell_right),
+            Paragraph(format_inr(l_net), table_cell_right_bold),
+            Paragraph(f"<b>{format_inr(l_running)}</b>", table_cell_right_bold),
         ])
 
     t_lines = Table(line_table_data, colWidths=[160, 72, 72, 72, 72, 72])
@@ -243,15 +296,9 @@ def generate_financial_pdf(
     # 4. Detailed Daily Transaction Entries
     story.append(Paragraph("3. DAILY TRANSACTION LOG & RUNNING BAG BALANCE", section_heading))
 
-    if not entries:
+    if not computed_entries:
         story.append(Paragraph("<i>No transaction entries recorded for the selected filter.</i>", table_cell))
     else:
-        # Sort chronologically for running bag balance
-        sorted_entries = sorted(
-            entries,
-            key=lambda x: (str(x.get("entry_date", "")), str(x.get("id", "")))
-        )
-
         entries_data = [
             [
                 Paragraph("<b>Date</b>", table_cell_bold),
@@ -264,17 +311,11 @@ def generate_financial_pdf(
             ]
         ]
 
-        total_filt_inc = 0.0
-        total_filt_out = 0.0
-        running_calc_bag = starting_bag
-
-        for idx, e in enumerate(sorted_entries):
-            inc = float(e.get("income", 0.0))
-            out = float(e.get("outgoing", 0.0))
-            net = inc - out
-            total_filt_inc += inc
-            total_filt_out += out
-            running_calc_bag += net
+        for e in computed_entries:
+            inc = e["_inc"]
+            out = e["_out"]
+            net = e["_net"]
+            run_bag = e["_running_bag"]
 
             net_color = "#16A34A" if net >= 0 else "#DC2626"
             net_symbol = "+" if net > 0 else ""
@@ -290,20 +331,19 @@ def generate_financial_pdf(
                 Paragraph(format_inr(inc), table_cell_right),
                 Paragraph(format_inr(out), table_cell_right),
                 Paragraph(f"<font color='{net_color}'><b>{net_symbol}{format_inr(net)}</b></font>", table_cell_right),
-                Paragraph(f"<b>{format_inr(running_calc_bag)}</b>", table_cell_right_bold),
+                Paragraph(f"<b>{format_inr(run_bag)}</b>", table_cell_right_bold),
                 Paragraph(notes, table_cell),
             ])
 
         # Subtotal row
-        tot_net_filt = total_filt_inc - total_filt_out
         entries_data.append([
             Paragraph("<b>TOTALS</b>", table_cell_bold),
-            Paragraph(f"<b>{len(sorted_entries)} Records</b>", table_cell),
-            Paragraph(f"<b>{format_inr(total_filt_inc)}</b>", table_cell_right_bold),
-            Paragraph(f"<b>{format_inr(total_filt_out)}</b>", table_cell_right_bold),
-            Paragraph(f"<b>{format_inr(tot_net_filt)}</b>", table_cell_right_bold),
-            Paragraph(f"<font color='#DC2626'><b>{format_inr(running_calc_bag)}</b></font>", table_cell_right_bold),
-            Paragraph("<b>FINAL BAG</b>", table_cell_bold),
+            Paragraph(f"<b>{len(computed_entries)} Records</b>", table_cell),
+            Paragraph(f"<b>{format_inr(period_inc)}</b>", table_cell_right_bold),
+            Paragraph(f"<b>{format_inr(period_out)}</b>", table_cell_right_bold),
+            Paragraph(f"<b>{format_inr(period_net)}</b>", table_cell_right_bold),
+            Paragraph(f"<font color='#DC2626'><b>{format_inr(period_ending_bag)}</b></font>", table_cell_right_bold),
+            Paragraph("<b>ENDING BAG</b>", table_cell_bold),
         ])
 
         t_entries = Table(entries_data, colWidths=[65, 115, 68, 68, 68, 76, 60])
@@ -324,20 +364,20 @@ def generate_financial_pdf(
         story.append(Spacer(1, 10))
         closing_data = [
             [
-                Paragraph("<b>PERIOD OPENING BAG</b>", table_cell_bold),
+                Paragraph("<b>STARTING BAG (OPENING)</b>", table_cell_bold),
                 Paragraph(format_inr(starting_bag), table_cell_right_bold),
                 Paragraph("<b>TOTAL PERIOD INCOME (+)</b>", table_cell_bold),
-                Paragraph(format_inr(total_filt_inc), table_cell_right_bold)
+                Paragraph(format_inr(period_inc), table_cell_right_bold)
             ],
             [
                 Paragraph("<b>TOTAL PERIOD OUTGOING (-)</b>", table_cell_bold),
-                Paragraph(format_inr(total_filt_out), table_cell_right_bold),
+                Paragraph(format_inr(period_out), table_cell_right_bold),
                 Paragraph("<b>NET CASHFLOW (+ / -)</b>", table_cell_bold),
-                Paragraph(format_inr(tot_net_filt), table_cell_right_bold)
+                Paragraph(format_inr(period_net), table_cell_right_bold)
             ],
             [
-                Paragraph("<font color='#DC2626'><b>TOTAL REMAINING BAG AMOUNT</b></font>", table_cell_bold),
-                Paragraph(f"<font color='#DC2626'><b>{format_inr(running_calc_bag)}</b></font>", table_cell_right_bold),
+                Paragraph("<font color='#DC2626'><b>ENDING BAG BALANCE</b></font>", table_cell_bold),
+                Paragraph(f"<font color='#DC2626'><b>{format_inr(period_ending_bag)}</b></font>", table_cell_right_bold),
                 Paragraph("<b>AUDIT STATUS</b>", table_cell_bold),
                 Paragraph("<b>RECONCILED &amp; BALANCED</b>", table_cell_right_bold)
             ]

@@ -781,8 +781,8 @@ class DatabaseManager:
         # Track dates for determining last active recorded day
         overall_dates_map = {}
         line_dates_map = {l["id"]: {} for l in lines}
-        prior_to_today_net = 0.0
-        line_prior_to_today_net = {l["id"]: 0.0 for l in lines}
+        month_prior_to_today_net = 0.0
+        line_month_prior_to_today_net = {l["id"]: 0.0 for l in lines}
 
         for e in all_entries:
             inc = float(e.get("income", 0.0))
@@ -795,10 +795,10 @@ class DatabaseManager:
             is_today = (e_date == today_str)
             is_yesterday = (e_date == yesterday_str)
             is_month = e_date.startswith(month_prefix)
-            is_prior_to_today = (e_date < today_str) if e_date else False
+            is_month_prior_to_today = is_month and (e_date < today_str)
 
-            if is_prior_to_today:
-                prior_to_today_net += net
+            if is_month_prior_to_today:
+                month_prior_to_today_net += net
 
             if is_today:
                 today_income += inc
@@ -824,8 +824,8 @@ class DatabaseManager:
                 lines_summary[lid]["total_outgoing"] += out
                 lines_summary[lid]["net_amount"] += net
                 lines_summary[lid]["entries_count"] += 1
-                if is_prior_to_today:
-                    line_prior_to_today_net[lid] += net
+                if is_month_prior_to_today:
+                    line_month_prior_to_today_net[lid] += net
                 if is_today:
                     lines_summary[lid]["today_income"] += inc
                     lines_summary[lid]["today_outgoing"] += out
@@ -851,13 +851,14 @@ class DatabaseManager:
         last_entry_outgoing = overall_dates_map[last_date]["outgoing"] if last_date else 0.0
         last_entry_net = last_entry_income - last_entry_outgoing
 
-        total_opening_bag = round(total_starting_bag + prior_to_today_net, 2)
+        # Bag balance resets to starting_bag on the 1st of every calendar month
+        total_opening_bag = round(total_starting_bag + month_prior_to_today_net, 2)
 
         for lid, summary in lines_summary.items():
             start = summary["starting_bag"]
-            net = round(summary["net_amount"], 2)
-            cur = round(start + net, 2)
-            open_bag = round(start + line_prior_to_today_net[lid], 2)
+            m_net = round(summary["month_net"], 2)
+            cur = round(start + m_net, 2)
+            open_bag = round(start + line_month_prior_to_today_net[lid], 2)
             summary["opening_bag"] = open_bag
             summary["current_bag"] = cur
             summary["growth_amount"] = round(cur - start, 2)
@@ -887,10 +888,10 @@ class DatabaseManager:
             summary["month_net"] = round(summary["month_net"], 2)
 
         total_net = round(total_income - total_outgoing, 2)
-        total_current_bag = round(total_starting_bag + total_net, 2)
         today_net = round(today_income - today_outgoing, 2)
         yesterday_net = round(yesterday_income - yesterday_outgoing, 2)
         month_net = round(month_income - month_outgoing, 2)
+        total_current_bag = round(total_starting_bag + month_net, 2)
         growth_amount = round(total_current_bag - total_starting_bag, 2)
         growth_percent = round((growth_amount / total_starting_bag * 100), 2) if total_starting_bag > 0 else 0.0
 
