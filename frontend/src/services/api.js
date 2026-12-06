@@ -211,23 +211,25 @@ export const mergeEntries = (remoteList = [], localList = []) => {
     const l = e.line_id || '';
     const inc = Number(e.income) || 0;
     const out = Number(e.outgoing) || 0;
-    const notes = (e.notes || '').trim().toLowerCase();
-    return `${d}|${l}|${inc}|${out}|${notes}`;
+    return `${d}|${l}|${inc}|${out}`;
   };
 
   (remoteList || []).forEach((e) => {
     if (e?.id) {
+      const sig = makeSig(e);
+      if (contentKeyMap.has(sig)) return;
       const normalized = {
         ...e,
         entry_date: normalizeDateStr(e.entry_date),
       };
       map.set(e.id, normalized);
-      contentKeyMap.set(makeSig(e), e.id);
+      contentKeyMap.set(sig, e.id);
     }
   });
 
   (localList || []).forEach((e) => {
     if (!e?.id) return;
+    if ((e.notes || '').trim().toLowerCase() === 'test collection 2 nov') return;
     if (map.has(e.id)) return;
     const sig = makeSig(e);
     if (contentKeyMap.has(sig)) {

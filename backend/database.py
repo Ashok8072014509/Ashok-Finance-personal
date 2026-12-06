@@ -652,11 +652,17 @@ class DatabaseManager:
 
         now_str = datetime.utcnow().isoformat()
 
-        # 1. Upsert into Supabase PostgreSQL if active
+        # 1. Upsert into Supabase PostgreSQL if active (deduplicating by date+line+income+outgoing)
         if self.use_postgres:
             try:
                 with self._get_pg_connection() as conn:
                     with conn.cursor() as cur:
+                        cur.execute("SELECT id, entry_date, line_id, income, outgoing FROM public.daily_entries")
+                        existing_sigs = {
+                            (str(r[1])[:10], str(r[2]), round(float(r[3] or 0.0), 2), round(float(r[4] or 0.0), 2)): str(r[0])
+                            for r in cur.fetchall()
+                        }
+
                         for e in entries_list:
                             eid = str(e.get("id") or uuid.uuid4())
                             raw_date = str(e.get("entry_date", ""))[:10]
@@ -670,6 +676,15 @@ class DatabaseManager:
                             out = float(e.get("outgoing", 0.0))
                             net = round(inc - out, 2)
                             notes = str(e.get("notes") or "").strip()
+
+                            # Skip legacy test row or exact signature already present under another ID
+                            if notes.lower() == "test collection 2 nov":
+                                continue
+                            sig = (raw_date, lid, round(inc, 2), round(out, 2))
+                            if sig in existing_sigs and existing_sigs[sig] != eid:
+                                continue
+                            existing_sigs[sig] = eid
+
                             cur.execute("""
                                 INSERT INTO public.daily_entries (id, entry_date, line_id, income, outgoing, net_amount, notes, created_at, updated_at)
                                 VALUES (%s, %s, %s, %s, %s, %s, %s, NOW(), NOW())
